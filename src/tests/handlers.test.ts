@@ -56,6 +56,8 @@ interface World {
   apiDown: boolean
   /** While true, the newest Release run on main failed. */
   releaseFails: boolean
+  /** The open release-please PR of the widget repo: none, with a failing check, a running check, or all passing. */
+  releasePr: 'none' | 'failing' | 'running' | 'passing'
 }
 
 /** A stand-in for GitHub, git, npm and the updater. */
@@ -71,6 +73,7 @@ function fakeIo(world: Partial<World> = {}, calls: string[][] = [], terminalLook
     packages: { [WIDGET]: { name: 'widget-pkg' } },
     apiDown: false,
     releaseFails: false,
+    releasePr: 'none',
     ...world
   }
   return {
@@ -136,6 +139,21 @@ function fakeIo(world: Partial<World> = {}, calls: string[][] = [], terminalLook
       if (args[0] === 'pr') {
         // `--head` asks for the pull request of one branch; the release PR lookup has no `--head`.
         const head = args.includes('--head') ? args[args.indexOf('--head') + 1] : null
+        if (!head && w.releasePr !== 'none') {
+          const rollup = {
+            failing: { name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' },
+            running: { name: 'ci', status: 'IN_PROGRESS' },
+            passing: { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }
+          }[w.releasePr]
+          const headRefOid = { failing: 'sha-fail', running: 'sha-main', passing: 'sha-other' }[w.releasePr]
+          return [{
+            number: 244,
+            url: 'https://github.com/x/widget/pull/244',
+            headRefName: 'release-please--branches--main',
+            headRefOid,
+            statusCheckRollup: [rollup]
+          }]
+        }
         return head === 'v3'
           ? [{ number: 7, url: 'https://github.com/x/widget/pull/7', title: 'feat: v3', state: 'MERGED', isDraft: false, mergeable: 'UNKNOWN', statusCheckRollup: [] }]
           : []
@@ -447,6 +465,17 @@ test('an opened card keeps showing after focus moves to another project, and its
   const snapshot = await worker.request('status.get')
   assert.deepEqual(snapshot.opened.map((p) => p.branch), ['v3'])
   assert.deepEqual(snapshot.worktreePrs, [])
+  assert.equal((await worker.request('run.rerun', { projectId: WIDGET, runId: 72 })).ok, true)
+  assert.ok(calls.some((args) => args.join(' ') === `run rerun 72 -R ${WIDGET} --failed`))
+  await worker.deactivate()
+})
+
+test('a failed run on a worktree card can be re-run', async () => {
+  const calls: string[][] = []
+  const worker = await mount(fakeIo({}, calls), hostFor({ id: 'w1' }))
+  const { worktrees } = await worker.request('status.get')
+  // Run 72 is the failed `build` check of the v3 worktree card only: not on the project card, not on an opened card.
+  assert.ok(worktrees.some((p) => p.branch === 'v3' && p.checks.some((c) => c.runId === 72 && c.rerunnable)))
   assert.equal((await worker.request('run.rerun', { projectId: WIDGET, runId: 72 })).ok, true)
   assert.ok(calls.some((args) => args.join(' ') === `run rerun 72 -R ${WIDGET} --failed`))
   await worker.deactivate()
@@ -808,6 +837,37 @@ test('a failed release run lists its jobs, and its cancelled job can be re-run',
   const answer = await worker.request('run.rerun', { projectId: WIDGET, runId: 5 })
   assert.equal(answer.ok, true)
   assert.deepEqual(calls.find((c) => c[1] === 'rerun'), ['run', 'rerun', '5', '-R', WIDGET, '--failed'])
+  await worker.deactivate()
+})
+
+test('a release PR with a failing check lists its checks, and the failed one can be re-run', async () => {
+  const calls: string[][] = []
+  const worker = await mount(fakeIo({ releasePr: 'failing' }, calls))
+  const [project] = (await worker.request('status.get')).projects
+  const group = project?.releaseJobs.find((g) => g.label === 'Release PR')
+  assert.equal(group?.title, '#244')
+  assert.equal(group?.url, 'https://github.com/x/widget/pull/244')
+  assert.deepEqual(group?.jobs.map((job) => [job.name, job.state, job.rerunnable, job.runId]), [['ci', 'failed', true, 70]])
+  assert.ok(calls.some((c) => c[0] === 'api' && c[1]?.includes('commits/sha-fail/check-runs')))
+  assert.equal((await worker.request('run.rerun', { projectId: WIDGET, runId: 70 })).ok, true)
+  assert.deepEqual(calls.find((c) => c[1] === 'rerun'), ['run', 'rerun', '70', '-R', WIDGET, '--failed'])
+  await worker.deactivate()
+})
+
+test('a release PR whose checks are still running lists them too', async () => {
+  const worker = await mount(fakeIo({ releasePr: 'running' }))
+  const [project] = (await worker.request('status.get')).projects
+  const group = project?.releaseJobs.find((g) => g.label === 'Release PR')
+  assert.deepEqual(group?.jobs.map((job) => [job.name, job.state]), [['lint', 'failed'], ['Coverage (Codecov)', 'running'], ['test (ubuntu-latest)', 'passed']])
+  await worker.deactivate()
+})
+
+test('a release PR with passing checks lists none and asks GitHub for none', async () => {
+  const calls: string[][] = []
+  const worker = await mount(fakeIo({ releasePr: 'passing' }, calls))
+  const [project] = (await worker.request('status.get')).projects
+  assert.equal(project?.releaseJobs.some((g) => g.label === 'Release PR'), false)
+  assert.equal(calls.some((c) => c[0] === 'api' && c[1]?.includes('commits/sha-other/')), false)
   await worker.deactivate()
 })
 

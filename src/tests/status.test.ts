@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { checksOf } from '../facts'
+import { checksOf, failedChecksOf } from '../facts'
 import { parseRepo, projectDef, settingsProblem, type DetectedFlow } from '../projects'
 import { classify, prState, type Check, type Facts, type Run, type View } from '../status'
 
@@ -107,10 +107,16 @@ test('checks list failed first, then cancelled, running, passed and skipped, and
 
 test('npm flow: release PR: failing checks fail, pending run, green waits for auto-merge', () => {
   const stage = (checks: 'failed' | 'pending' | 'passed') =>
-    classify(def('npm'), facts({ pr: { number: 9, url: 'u', checks } }), view).stages[0]
+    classify(def('npm'), facts({ pr: { number: 9, url: 'u', headSha: 'abc', checks, failed: [] } }), view).stages[0]
   assert.equal(stage('failed')?.state, 'failed')
   assert.equal(stage('pending')?.state, 'running')
   assert.match(stage('passed')?.detail ?? '', /auto-merge/)
+})
+
+test('npm flow: release PR names the checks that failed', () => {
+  const pr = { number: 244, url: 'u', headSha: 'abc', checks: 'failed' as const, failed: ['test-windows-pr', 'lint'] }
+  const stage = classify(def('npm'), facts({ pr }), view).stages[0]
+  assert.equal(stage?.detail, '#244: checks failing: test-windows-pr, lint')
 })
 
 const desktop = (over: Partial<Facts>) =>
@@ -166,6 +172,19 @@ test('check rollup: failure beats pending, pending beats pass, skipped passes', 
   assert.equal(checksOf([{ state: 'FAILURE' }]), 'failed')
 })
 
+test('failed checks: names check runs and commit statuses that failed, not passing or pending ones', () => {
+  assert.deepEqual(
+    failedChecksOf([
+      { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'test-windows-pr', status: 'COMPLETED', conclusion: 'FAILURE' },
+      { name: 'slow', status: 'IN_PROGRESS' },
+      { context: 'ci/legacy', state: 'ERROR' },
+      { name: 'test-windows-pr', status: 'COMPLETED', conclusion: 'TIMED_OUT' }
+    ]),
+    ['test-windows-pr', 'ci/legacy']
+  )
+})
+
 const actions = (checks: Check[], branch = 'v3') =>
   classify(def('someone/else'), facts({ checks, releaseRun: null, release: null, npmLatest: null }), { ...view, branch })
 
@@ -186,7 +205,7 @@ test('actions health: all passing is ok, running beats ok, no checks says so', (
 })
 
 test('a release-please repository without an npm package ends its stages at the GitHub release', () => {
-  const status = classify(def('please'), facts({ pr: { number: 4, url: 'u', checks: 'passed' } }), view)
+  const status = classify(def('please'), facts({ pr: { number: 4, url: 'u', headSha: 'abc', checks: 'passed', failed: [] } }), view)
   assert.deepEqual(status.stages.map((stage) => stage.id), ['pr', 'run', 'release'])
   assert.equal(status.flowNote, 'release-please')
 })
@@ -241,7 +260,7 @@ test('the jobs of a release run that did not pass are listed, failed and cancell
     check({ id: 2, name: 'smoke-macos / macos-26', conclusion: 'cancelled', runId: 41 }),
     check({ id: 3, name: 'report-failure', conclusion: 'skipped', runId: 41 })
   ]
-  const status = classify(def('npm'), facts({ releaseRun, jobGroups: [{ label: 'Release run', run: releaseRun, jobs }] }), view)
+  const status = classify(def('npm'), facts({ releaseRun, jobGroups: [{ label: 'Release run', title: releaseRun.title, url: releaseRun.url, jobs }] }), view)
   assert.equal(status.releaseJobs.length, 1)
   assert.equal(status.releaseJobs[0]?.label, 'Release run')
   assert.equal(status.releaseJobs[0]?.title, 'Merge pull request #232')

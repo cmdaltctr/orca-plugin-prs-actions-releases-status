@@ -15,7 +15,11 @@ export interface Run {
 export interface ReleasePr {
   number: number
   url: string
+  /** Newest commit of the PR branch, which names its checks. */
+  headSha: string
   checks: 'pending' | 'failed' | 'passed'
+  /** Names of the checks that failed. */
+  failed: string[]
 }
 
 /** One check run of a commit, as GitHub reports it. */
@@ -41,8 +45,8 @@ export interface Facts {
   checks: Check[]
   /** The pull request of the viewed branch. */
   branchPr: BranchPr | null
-  /** Jobs of the release runs that have not passed. */
-  jobGroups: { label: string; run: Run; jobs: Check[] }[]
+  /** Jobs of the release runs that have not passed, and the checks of a release PR that is failing. */
+  jobGroups: { label: string; title: string; url: string; jobs: Check[] }[]
   /** Newest published GitHub release. */
   release: { tag: string; url: string; assets: string[] } | null
   npmLatest: string | null
@@ -104,7 +108,7 @@ function prStage(pr: ReleasePr | null): Stage {
   }
   const base = { id: 'pr', label, url: pr.url }
   if (pr.checks === 'failed') {
-    return { ...base, state: 'failed', detail: `#${pr.number}: checks failing` }
+    return { ...base, state: 'failed', detail: `#${pr.number}: checks failing${pr.failed.length > 0 ? `: ${pr.failed.join(', ')}` : ''}` }
   }
   if (pr.checks === 'pending') {
     return { ...base, state: 'running', detail: `#${pr.number}: checks running` }
@@ -271,8 +275,8 @@ export function classify(def: ProjectDef, f: Facts, view: View): ProjectStatus {
   const checks = f.checks.map(checkRow).sort((a, b) => ORDER[a.state] - ORDER[b.state])
   const releaseJobs: RunJobs[] = f.jobGroups.map((group) => ({
     label: group.label,
-    title: group.run.title,
-    url: group.run.url,
+    title: group.title,
+    url: group.url,
     jobs: group.jobs.map(checkRow).sort((a, b) => ORDER[a.state] - ORDER[b.state])
   }))
   const worst: StageState | undefined = RANK.find((state) => stages.some((s) => s.state === state))

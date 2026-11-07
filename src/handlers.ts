@@ -503,7 +503,9 @@ export function register(orca: OrcaWorkerApi, io: Io): void {
 
   orca.panels.handle('run.rerun', async ({ projectId, runId }) => {
     // Only a failed run the panel listed for this project, on any of its cards, never an id from elsewhere.
-    const cards = [...(snapshot?.projects ?? []), ...(snapshot?.opened ?? [])].filter((p) => p.id === projectId)
+    const cards = [...(snapshot?.projects ?? []), ...(snapshot?.opened ?? []), ...(snapshot?.worktrees ?? [])].filter(
+      (p) => p.id === projectId
+    )
     const rerunnable = cards.flatMap((card) => [...card.checks, ...card.releaseJobs.flatMap((group) => group.jobs)])
     if (!rerunnable.some((check) => check.runId === runId && check.rerunnable)) {
       return { ok: false, message: 'No failed run to re-run' }

@@ -83,6 +83,9 @@ interface RawRun {
 }
 
 interface RawCheck {
+  /** A check run has `name`; a commit status has `context`. */
+  name?: string
+  context?: string
   status?: string
   conclusion?: string | null
   state?: string
@@ -92,6 +95,7 @@ interface RawPr {
   number: number
   url: string
   headRefName: string
+  headRefOid: string
   statusCheckRollup: RawCheck[]
 }
 
@@ -120,16 +124,35 @@ export function checksOf(rollup: RawCheck[]): ReleasePr['checks'] {
   return words.some((w) => !w.done) ? 'pending' : 'passed'
 }
 
+/** Names of the checks that ended badly, once each, in the order GitHub listed them. */
+export function failedChecksOf(rollup: RawCheck[]): string[] {
+  const names = rollup
+    .filter((c) => {
+      const done = c.status ? c.status.toLowerCase() === 'completed' : true
+      return done && BAD.has((c.conclusion ?? c.state ?? '').toLowerCase())
+    })
+    .map((c) => c.name || c.context || 'unnamed check')
+  return [...new Set(names)]
+}
+
 async function releasePr(def: ProjectDef, io: Io): Promise<ReleasePr | null> {
   if (!def.releasePrBranch) {
     return null
   }
   const prs = (await io.ghJson([
     'pr', 'list', '-R', def.repo, '--state', 'open', '--limit', '20',
-    '--json', 'number,url,headRefName,statusCheckRollup'
+    '--json', 'number,url,headRefName,headRefOid,statusCheckRollup'
   ])) as RawPr[]
   const pr = prs.find((p) => p.headRefName.startsWith(def.releasePrBranch ?? ''))
-  return pr ? { number: pr.number, url: pr.url, checks: checksOf(pr.statusCheckRollup) } : null
+  return pr
+    ? {
+        number: pr.number,
+        url: pr.url,
+        headSha: pr.headRefOid,
+        checks: checksOf(pr.statusCheckRollup),
+        failed: failedChecksOf(pr.statusCheckRollup)
+      }
+    : null
 }
 
 interface RawBranchPr {
@@ -314,9 +337,15 @@ export async function gatherFacts(def: ProjectDef, branch: string, io: Io): Prom
       ? [{ label: 'Finalize run', run: toRun(runs.find((r) => r.workflowName === 'Finalize Desktop Release')) }]
       : [])
   ].filter((entry): entry is { label: string; run: Run } => entry.run !== null && entry.run.conclusion !== 'success')
-  const jobGroups = await Promise.all(
-    unfinished.map(async ({ label, run }) => ({ label, run, jobs: await jobsOfRun(def.repo, run, io) }))
+  const runGroups = await Promise.all(
+    unfinished.map(async ({ label, run }) => ({ label, title: run.title, url: run.url, jobs: await jobsOfRun(def.repo, run, io) }))
   )
+  // A release PR that is not all green shows its checks, so a failed one can be re-run.
+  const prGroups =
+    pr && pr.checks !== 'passed'
+      ? [{ label: 'Release PR', title: `#${pr.number}`, url: pr.url, jobs: await checksOfCommit(def.repo, pr.headSha, io) }]
+      : []
+  const jobGroups = [...runGroups, ...prGroups]
   return {
     pr,
     // `gh run list` is newest first.

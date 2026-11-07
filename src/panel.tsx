@@ -129,8 +129,17 @@ const lockHelp = (card: ProjectStatus): string =>
   card.worktree
     ? 'Lock: keep this card in All worktrees when you focus another project.'
     : `Lock: keep this card on ${card.branch} when you focus another project.`
-const rerun = (projectId: string, runId: number) =>
-  act(() => plugin.request('run.rerun', { projectId, runId }, REQUEST))
+/** Run ids whose re-run request is in flight; their retry button shows a spinner. */
+const rerunning = atom<number[]>([])
+async function rerun(projectId: string, runId: number): Promise<void> {
+  set(rerunning, [...read(rerunning), runId])
+  try {
+    await act(() => plugin.request('run.rerun', { projectId, runId }, REQUEST))
+  } finally {
+    set(rerunning, read(rerunning).filter((id) => id !== runId))
+  }
+  await load(true)
+}
 const addProject = () =>
   act(async () => {
     const answer = await plugin.request('project.add', { repo: read(draft) }, REQUEST)
@@ -200,12 +209,17 @@ function CheckLine({ project, check }: { project: ProjectStatus; check: CheckRow
         </Text>
       </Row>
       {check.rerunnable && check.runId !== null ? (
-        <IconButton
-          icon="refresh"
-          label={`Re-run failed jobs: ${check.name}`}
-          variant="ghost"
-          onPress={() => void rerun(project.id, check.runId as number)}
-        />
+        read(rerunning).includes(check.runId) ? (
+          <Spinner label={`Re-running: ${check.name}`} labelHidden />
+        ) : (
+          <IconButton
+            icon="refresh"
+            label={`Re-run failed jobs: ${check.name}`}
+            tooltip={`Re-run the failed jobs of ${check.name} on GitHub`}
+            variant="ghost"
+            onPress={() => void rerun(project.id, check.runId as number)}
+          />
+        )
       ) : null}
       {(check.state === 'failed' || check.state === 'cancelled') && check.runId === null ? (
         <IconButton
@@ -349,6 +363,23 @@ function ActionsCard({ project }: { project: ProjectStatus }) {
 }
 
 /** Optional values the repository cannot show: the agent hand-off and the updater endpoint. */
+/** One line for the closed dropdown: what failed or was cancelled, and how many are running. */
+function jobSummary(jobs: CheckRow[]): string {
+  if (jobs.length === 0) {
+    return 'Jobs unavailable. Open the run to see them.'
+  }
+  const names = (state: CheckRow['state']) => jobs.filter((job) => job.state === state).map((job) => job.name)
+  const failed = names('failed')
+  const cancelled = names('cancelled')
+  const running = names('running')
+  const parts = [
+    ...(failed.length > 0 ? [`Failed: ${failed.join(', ')}`] : []),
+    ...(cancelled.length > 0 ? [`Cancelled: ${cancelled.join(', ')}`] : []),
+    ...(running.length > 0 ? [`${running.length} running`] : [])
+  ]
+  return parts.length > 0 ? parts.join(' · ') : `${jobs.length} jobs`
+}
+
 function SettingsForm({ project }: { project: ProjectStatus }) {
   const edits = read(settingsDraft)[project.id]
   return (
@@ -407,16 +438,18 @@ function ReleaseCard({ project }: { project: ProjectStatus }) {
           </List>
         ) : null}
         {project.releaseJobs.map((group) => (
-          <Stack key={group.label} gap="xs">
-            <Text muted size="xs">{`Jobs of the ${group.label}`}</Text>
-            <Text truncate>
-              <Link href={group.url}>{group.title}</Link>
-            </Text>
-            {group.jobs.map((job) => (
-              <CheckLine key={job.id} project={project} check={job} />
-            ))}
-            {group.jobs.length === 0 ? <Text muted>Jobs unavailable. Open the run to see them.</Text> : null}
-          </Stack>
+          <Card key={group.label}>
+            <Collapsible title={`Jobs of the ${group.label}`} description={jobSummary(group.jobs)}>
+              <Stack gap="xs">
+                <Text truncate>
+                  <Link href={group.url}>{group.title}</Link>
+                </Text>
+                {group.jobs.map((job) => (
+                  <CheckLine key={job.id} project={project} check={job} />
+                ))}
+              </Stack>
+            </Collapsible>
+          </Card>
         ))}
         {hasFlow && needsHelp && project.agentPrompt ? (
           <Row gap="xs" wrap>

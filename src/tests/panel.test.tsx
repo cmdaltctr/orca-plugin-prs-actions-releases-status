@@ -160,6 +160,42 @@ const failedRelease: ProjectStatus = {
   ]
 }
 
+test('the job dropdown sits in its own card inside the project card', async () => {
+  const cards = async (status: ProjectStatus) => {
+    const view = await mount(panel, { host: host({ requests: { 'status.get': () => only(status) } }) })
+    await view.select({ label: 'View' }, 'releases')
+    const count = (JSON.stringify(view.tree()).match(/"type":"Card"/g) ?? []).length
+    await view.unmount()
+    return count
+  }
+  assert.equal(await cards(failedRelease), (await cards({ ...failedRelease, releaseJobs: [] })) + 1)
+})
+
+test('the dropdown summary names failed and cancelled jobs and counts running ones', async () => {
+  const group = (jobs: ProjectStatus['checks']) => ({ label: 'Release PR', title: '#244', url: 'https://p/244', jobs })
+  const view = await mount(panel, {
+    host: host({
+      requests: {
+        'status.get': () =>
+          only({
+            ...failedRelease,
+            releaseJobs: [
+              group([
+                check({ id: 31, name: 'test', state: 'failed', runId: 5, rerunnable: true, url: 'https://j/31' }),
+                check({ id: 32, name: 'lint', state: 'running', url: 'https://j/32' }),
+                check({ id: 33, name: 'build', state: 'running', url: 'https://j/33' }),
+                check({ id: 34, name: 'docs', state: 'passed', url: 'https://j/34' })
+              ])
+            ]
+          })
+      }
+    })
+  })
+  await view.select({ label: 'View' }, 'releases')
+  assert.ok(JSON.stringify(view.tree()).includes('"description":"Failed: test · 2 running"'))
+  await view.unmount()
+})
+
 test('the Releases tab lists the jobs of a release run that did not pass, with a retry on the cancelled one', async () => {
   const sent: unknown[] = []
   const view = await mount(panel, {
@@ -174,7 +210,11 @@ test('the Releases tab lists the jobs of a release run that did not pass, with a
     })
   })
   await view.select({ label: 'View' }, 'releases')
-  assert.ok(view.find({ text: 'Jobs of the Release run' }))
+  // The jobs sit in a closed dropdown whose summary says what did not pass.
+  assert.ok(view.find({ label: 'Jobs of the Release run' }))
+  assert.ok(JSON.stringify(view.tree()).includes('"description":"Cancelled: smoke-macos / macos-26"'))
+  assert.equal(view.find({ type: 'Badge', text: 'Cancelled' }), null)
+  await view.toggle({ label: 'Jobs of the Release run' })
   assert.ok(view.find({ type: 'Badge', text: 'Cancelled' }))
   assert.ok(view.find({ type: 'Badge', text: 'Passed' }))
   assert.equal(view.findAll({ type: 'IconButton', label: /Re-run/ }).length, 1)
@@ -219,6 +259,29 @@ test('only a failed check of a workflow run gets a retry button, and pressing it
   await view.press({ label: 'Re-run failed jobs: CI' })
   assert.deepEqual(sent, [{ projectId: 'Acme/Tool', runId: 30 }])
   assert.ok(view.find({ text: 'Re-running failed jobs of run 30' }))
+  await view.unmount()
+})
+
+test('the retry button explains itself on hover, and shows a spinner while the re-run request is sent', async () => {
+  let finish: (answer: { ok: boolean; message: string }) => void = () => {}
+  const view = await mount(panel, {
+    host: host({
+      requests: {
+        'status.get': () => snapshot,
+        'run.rerun': () => new Promise((resolve) => { finish = resolve })
+      }
+    })
+  })
+  const button = view.find({ type: 'IconButton', label: 'Re-run failed jobs: CI' })
+  assert.equal(button?.props.tooltip, 'Re-run the failed jobs of CI on GitHub')
+  const pressed = view.press({ label: 'Re-run failed jobs: CI' })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.ok(view.find({ type: 'Spinner', label: 'Re-running: CI' }))
+  assert.equal(view.find({ type: 'IconButton', label: 'Re-run failed jobs: CI' }), null)
+  finish({ ok: true, message: 'Re-running failed jobs of run 30' })
+  await pressed
+  assert.equal(view.find({ type: 'Spinner', label: 'Re-running: CI' }), null)
+  assert.ok(view.find({ type: 'IconButton', label: 'Re-run failed jobs: CI' }))
   await view.unmount()
 })
 
